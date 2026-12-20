@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Smart Garage — 3D Simulation</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+    background: #0b0f17; color: #e8edf5; min-height: 100vh;
+    display: flex; flex-direction: column; align-items: center; padding: 16px 12px 28px;
+  }
+  header { text-align: center; margin-bottom: 12px; }
+  h1 { font-size: clamp(20px, 4vw, 30px); letter-spacing: .4px; }
+  h1 span { color: #f5b921; }
+  .note { color: #8fa0b8; font-size: 13px; margin-top: 4px; }
+  .wrap { width: 100%; max-width: 980px; }
+  .stage {
+    position: relative; border: 1px solid #22304a; border-radius: 14px; overflow: hidden;
+    background: radial-gradient(1200px 500px at 50% -10%, #16233c 0%, #0b0f17 60%);
+    box-shadow: 0 18px 50px rgba(0,0,0,.5);
+  }
+  canvas { display: block; width: 100%; height: min(62vh, 560px); min-height: 340px; touch-action: none; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  .hud {
+    position: absolute; top: 10px; left: 10px; background: rgba(10,16,28,.82);
+    border: 1px solid #2a3c5e; border-radius: 10px; padding: 8px 12px; font-size: 13px; line-height: 1.5;
+    pointer-events: none; backdrop-filter: blur(4px);
+  }
+  .hud b { color: #f5b921; }
+  .led { display: inline-block; width: 10px; height: 10px; border-radius: 50%; vertical-align: -1px; margin-right: 5px; background: #33415c; }
+  .led.green { background: #2ee66b; box-shadow: 0 0 9px #2ee66b; }
+  .led.red { background: #ff4757; box-shadow: 0 0 9px #ff4757; }
+  .hint { position: absolute; right: 10px; bottom: 8px; color: #7286a3; font-size: 12px; pointer-events: none; }
+  .panel {
+    margin-top: 12px; background: #101827; border: 1px solid #22304a; border-radius: 14px; padding: 14px;
+  }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .row + .row { margin-top: 10px; }
+  .lbl { color: #8fa0b8; font-size: 13px; margin-right: 2px; }
+  button {
+    font: inherit; font-size: 14px; font-weight: 600; color: #0b0f17; border: 0; border-radius: 9px;
+    padding: 9px 14px; cursor: pointer; transition: transform .08s, filter .15s, opacity .15s;
+  }
+  button:hover:not(:disabled) { filter: brightness(1.1); }
+  button:active:not(:disabled) { transform: translateY(1px); }
+  button:disabled { opacity: .35; cursor: not-allowed; }
+  .card-red { background: #e63946; color: #fff; } .card-green { background: #2a9d4a; color: #fff; }
+  .card-blue { background: #2470d8; color: #fff; } .card-yellow { background: #f5c518; }
+  .card-orange { background: #f07d18; color: #fff; }
+  .ghost { background: #1b2740; color: #dbe5f3; border: 1px solid #2f4368; }
+  .exit-btn { padding: 6px 10px; font-size: 13px; }
+  .counter { margin-left: auto; font-size: 15px; }
+  .counter b { color: #2ee66b; font-size: 19px; }
+  #log {
+    margin-top: 12px; background: #0a0f1a; border: 1px solid #1d2a44; border-radius: 10px;
+    padding: 10px 12px; height: 118px; overflow-y: auto; font-family: Consolas, "Courier New", monospace;
+    font-size: 12.5px; line-height: 1.65; color: #a9bcd6; white-space: pre-wrap; word-break: break-word;
+  }
+  #log .ok { color: #2ee66b; } #log .err { color: #ff6b7a; } #log .req { color: #f5b921; }
+  @media (max-width: 560px) {
+    canvas { height: 46vh; min-height: 300px; }
+    .counter { margin-left: 0; width: 100%; }
+    button { padding: 9px 10px; font-size: 13px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Smart Garage <span>— 3D Simulation</span></h1>
+  <p class="note">Interactive simulation of the prototype logic — not connected to real hardware.</p>
+</header>
+
+<div class="wrap">
+  <div class="stage">
+    <canvas id="scene"></canvas>
+    <div class="hud" id="hud"></div>
+    <div class="hint">Drag to rotate view · Click an occupied spot to exit</div>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <span class="lbl">Send a car with color card:</span>
+      <button class="card-red"    data-card="0">Red = A1</button>
+      <button class="card-green"  data-card="1">Green = A2</button>
+      <button class="card-blue"   data-card="2">Blue = A3</button>
+      <button class="card-yellow" data-card="3">Yellow = A4</button>
+      <button class="card-orange" data-card="4">Orange = A5</button>
+      <span class="counter">Available spots: <b id="avail">5</b> / 5</span>
+    </div>
+    <div class="row">
+      <span class="lbl">Exit car:</span>
+      <span id="exitBtns"></span>
+      <button class="ghost" id="resetBtn" style="margin-left:auto">Reset</button>
+    </div>
+    <div id="log"></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+/* ================= Smart Garage 3D simulation =================
+   Custom canvas 3D renderer (no libraries). Mirrors the real
+   prototype: ESP32-CAM reads a color card -> GET /scan?code=Ax
+   -> ESP32 controller checks the spot -> servo gate opens.    */
+
+const canvas = document.getElementById("scene");
+const ctx = canvas.getContext("2d");
+const logEl = document.getElementById("log");
+const hudEl = document.getElementById("hud");
+const availEl = document.getElementById("avail");
+
+const CARDS = [
+  { code: "A1", name: "Red",    color: "#e63946" },
+  { code: "A2", name: "Green",  color: "#2a9d4a" },
+  { code: "A3", name: "Blue",   color: "#2470d8" },
+  { code: "A4", name: "Yellow", color: "#f5c518" },
+  { code: "A5", name: "Orange", color: "#f07d18" }
+];
+const SPOT_X = [-8, -4, 0, 4, 8];
+const SPOT_Z = -6.2;
+
+let spots = [null, null, null, null, null];   // parked car object or null
+let activeCar = null;                          // car currently animating
+let gateAngle = 0;                             // 0 closed .. 82 open (degrees)
+let gateTarget = 0;
+let ledState = "off";                          // off | green | red
+let detectFlash = 0;                           // camera detection pulse timer
+let busy = false;
+
+/* ---------- tiny 3D engine ---------- */
+let yaw = -0.55, pitch = 0.72;
+let W = 0, H = 0, scale = 30, cx = 0, cy = 0;
+
+function resize() {
+  const r = canvas.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(r.width * dpr);
+  canvas.height = Math.round(r.height * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  W = r.width; H = r.height;
+  scale = Math.min(W, H) / 26;
+  cx = W / 2; cy = H * 0.56;
+}
+window.addEventListener("resize", resize);
+
+function project(p) {
+  const cyaw = Math.cos(yaw), syaw = Math.sin(yaw);
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const x1 = p.x * cyaw - p.z * syaw;
+  const z1 = p.x * syaw + p.z * cyaw;
+  const y2 = p.y * cp - z1 * sp;
+  const z2 = p.y * sp + z1 * cp;
+  return { x: cx + x1 * scale, y: cy - y2 * scale, depth: z2 };
+}
+
+function shade(hex, f) {
+  const n = parseInt(hex.slice(1), 16);
+  let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  r = Math.max(0, Math.min(255, Math.round(r * f)));
+  g = Math.max(0, Math.min(255, Math.round(g * f)));
+  b = Math.max(0, Math.min(255, Math.round(b * f)));
+  return "rgb(" + r + "," + g + "," + b + ")";
+}
+
+let drawList = [];   // {depth, draw()}
+function poly(points, fill, alpha) {
+  const pts = points.map(project);
+  const depth = pts.reduce((s, p) => s + p.depth, 0) / pts.length;
+  drawList.push({ depth, draw() {
+    ctx.beginPath();
+    pts.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+    ctx.closePath();
+    ctx.globalAlpha = alpha === undefined ? 1 : alpha;
+    ctx.fillStyle = fill; ctx.fill();
+    ctx.globalAlpha = 1;
+  }});
+}
+
+/* Axis-aligned (optionally yaw-rotated) shaded box. c=center, s=size */
+function box(c, s, color, rotY) {
+  const hx = s.x / 2, hy = s.y / 2, hz = s.z / 2;
+  const cos = Math.cos(rotY || 0), sin = Math.sin(rotY || 0);
+  const corner = (dx, dy, dz) => ({
+    x: c.x + dx * cos - dz * sin,
+    y: c.y + dy,
+    z: c.z + dx * sin + dz * cos
+  });
+  const v = [
+    corner(-hx,-hy,-hz), corner(hx,-hy,-hz), corner(hx,-hy,hz), corner(-hx,-hy,hz),
+    corner(-hx, hy,-hz), corner(hx, hy,-hz), corner(hx, hy,hz), corner(-hx, hy,hz)
+  ];
+  const faces = [
+    { idx: [4,5,6,7], f: 1.18 },  // top
+    { idx: [0,1,5,4], f: 0.72 },  // back
+    { idx: [1,2,6,5], f: 0.88 },  // right
+    { idx: [2,3,7,6], f: 0.62 },  // front
+    { idx: [3,0,4,7], f: 0.80 }   // left
+  ];
+  faces.forEach(fc => poly(fc.idx.map(i => v[i]), shade(color, fc.f)));
+}
+
+function label(text, pos, color, size, bold) {
+  const p = project(pos);
+  drawList.push({ depth: p.depth + 0.01, draw() {
+    ctx.font = (bold ? "700 " : "600 ") + (size || 13) + "px 'Segoe UI', Arial, sans-serif";
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillStyle = "rgba(5,8,14,.65)";
+    const w = ctx.measureText(text).width + 10;
+    ctx.fillRect(p.x - w / 2, p.y - 10, w, 20);
+    ctx.fillStyle = color || "#e8edf5";
+    ctx.fillText(text, p.x, p.y + 1);
+  }});
+}
+
+/* ---------- scene pieces ---------- */
+function drawGround() {
+  // base maquette board
+  box({ x: 0, y: -0.35, z: 0 }, { x: 23, y: 0.7, z: 21 }, "#1c2942");
+  // asphalt
+  poly([{x:-10.8,y:0.02,z:-9.8},{x:10.8,y:0.02,z:-9.8},{x:10.8,y:0.02,z:9.8},{x:-10.8,y:0.02,z:9.8}], "#27334d");
+  // entrance lane
+  poly([{x:-1.9,y:0.05,z:9.8},{x:1.9,y:0.05,z:9.8},{x:1.9,y:0.05,z:-0.6},{x:-1.9,y:0.05,z:-0.6}], "#2f3f5f");
+  // lane center dashes
+  for (let z = 9; z > 0.4; z -= 1.6)
+    poly([{x:-0.09,y:0.07,z},{x:0.09,y:0.07,z},{x:0.09,y:0.07,z:z-0.8},{x:-0.09,y:0.07,z:z-0.8}], "#f5b921");
+  // inner driving aisle
+  poly([{x:-10.4,y:0.04,z:-3.4},{x:10.4,y:0.04,z:-3.4},{x:10.4,y:0.04,z:-0.6},{x:-10.4,y:0.04,z:-0.6}], "#2b3a58");
+  // parking spots
+  SPOT_X.forEach((x, i) => {
+    const occupied = !!spots[i];
+    poly([{x:x-1.7,y:0.06,z:SPOT_Z-2.3},{x:x+1.7,y:0.06,z:SPOT_Z-2.3},
+          {x:x+1.7,y:0.06,z:SPOT_Z+2.3},{x:x-1.7,y:0.06,z:SPOT_Z+2.3}],
+         occupied ? "#4a2b33" : "#234434");
+    // spot border lines
+    const lc = CARDS[i].color;
+    poly([{x:x-1.7,y:0.09,z:SPOT_Z-2.3},{x:x-1.55,y:0.09,z:SPOT_Z-2.3},{x:x-1.55,y:0.09,z:SPOT_Z+2.3},{x:x-1.7,y:0.09,z:SPOT_Z+2.3}], lc);
+    poly([{x:x+1.55,y:0.09,z:SPOT_Z-2.3},{x:x+1.7,y:0.09,z:SPOT_Z-2.3},{x:x+1.7,y:0.09,z:SPOT_Z+2.3},{x:x+1.55,y:0.09,z:SPOT_Z+2.3}], lc);
+    poly([{x:x-1.7,y:0.09,z:SPOT_Z-2.3},{x:x+1.7,y:0.09,z:SPOT_Z-2.3},{x:x+1.7,y:0.09,z:SPOT_Z-2.15},{x:x-1.7,y:0.09,z:SPOT_Z-2.15}], lc);
+    label(CARDS[i].code + (occupied ? " ●" : " ○"), { x, y: 0.25, z: SPOT_Z - 3.1 },
+          occupied ? "#ff8b96" : "#7fe7a8", 13, true);
+  });
+  // back wall + side curbs
+  box({ x: 0, y: 0.9, z: -9.6 }, { x: 22, y: 1.8, z: 0.4 }, "#31456e");
+  box({ x: -10.9, y: 0.45, z: 0 }, { x: 0.4, y: 0.9, z: 19.6 }, "#31456e");
+  box({ x: 10.9, y: 0.45, z: 0 }, { x: 0.4, y: 0.9, z: 19.6 }, "#31456e");
+  label("SMART GARAGE", { x: 0, y: 2.15, z: -9.6 }, "#f5b921", 15, true);
+}
+
+function drawGateAndCamera(t) {
+  // gate post + servo housing (right side of lane, z = 2)
+  box({ x: 2.35, y: 0.8, z: 2 }, { x: 0.7, y: 1.6, z: 0.7 }, "#e8b10e");
+  box({ x: -2.35, y: 0.45, z: 2 }, { x: 0.35, y: 0.9, z: 0.35 }, "#5a6c8c");
+  // barrier arm: rotates up around post top
+  const a = gateAngle * Math.PI / 180;
+  const base = { x: 2.35, y: 1.55, z: 2 };
+  const tip = { x: base.x - Math.cos(a) * 4.6, y: base.y + Math.sin(a) * 4.6, z: 2 };
+  const w = 0.16;
+  for (let i = 0; i < 6; i++) {           // red/white stripes
+    const t0 = i / 6, t1 = (i + 1) / 6;
+    const p = tt => ({ x: base.x + (tip.x - base.x) * tt, y: base.y + (tip.y - base.y) * tt, z: 2 });
+    const A = p(t0), B = p(t1);
+    poly([{x:A.x,y:A.y-w,z:1.86},{x:B.x,y:B.y-w,z:1.86},{x:B.x,y:B.y+w,z:1.86},{x:A.x,y:A.y+w,z:1.86}],
+         i % 2 ? "#f2f4f8" : "#e63946");
+    poly([{x:A.x,y:A.y+w,z:1.86},{x:B.x,y:B.y+w,z:1.86},{x:B.x,y:B.y+w,z:2.14},{x:A.x,y:A.y+w,z:2.14}],
+         shade(i % 2 ? "#f2f4f8" : "#e63946", 1.15));
+  }
+  label("Servo gate", { x: 2.6, y: 2.35, z: 2 }, "#ffd75e", 12);
+
+  // ESP32-CAM pole (left side, before the gate)
+  box({ x: -2.6, y: 1.7, z: 5.2 }, { x: 0.28, y: 3.4, z: 0.28 }, "#46587a");
+  box({ x: -2.25, y: 3.55, z: 5.2 }, { x: 1.0, y: 0.55, z: 0.65 }, "#141c2c");
+  box({ x: -1.72, y: 3.55, z: 5.2 }, { x: 0.12, y: 0.34, z: 0.34 }, detectFlash > 0 ? "#ffe27a" : "#3d7bd6");
+  label("ESP32-CAM", { x: -2.3, y: 4.35, z: 5.2 }, "#8fc1ff", 12, true);
+  // detection zone on the lane
+  const pulse = detectFlash > 0 ? 0.34 + 0.14 * Math.sin(t / 70) : 0.13;
+  poly([{x:-1.7,y:0.1,z:6.4},{x:1.7,y:0.1,z:6.4},{x:1.7,y:0.1,z:3.6},{x:-1.7,y:0.1,z:3.6}],
+       "#3d7bd6", pulse);
+  if (detectFlash > 0)
+    label("READING CARD…", { x: 0, y: 2.6, z: 5 }, "#ffe27a", 13, true);
+
+  // OLED status board + LEDs (right side)
+  box({ x: 4.6, y: 1.5, z: 5.2 }, { x: 0.3, y: 3, z: 0.3 }, "#46587a");
+  box({ x: 4.6, y: 3.5, z: 5.2 }, { x: 2.5, y: 1.5, z: 0.25 }, "#0d1524");
+  const free = spots.filter(s => !s).length;
+  label("FREE: " + free + " / 5", { x: 4.6, y: 3.85, z: 5.05 }, "#57e6ff", 14, true);
+  label(spots.map((s, i) => CARDS[i].code + (s ? "✕" : "✓")).join(" "), { x: 4.6, y: 3.18, z: 5.05 }, "#a9e8ff", 11);
+  // LED lamps on gate post
+  const gOn = ledState === "green", rOn = ledState === "red";
+  box({ x: 2.35, y: 1.95, z: 1.6 }, { x: 0.34, y: 0.34, z: 0.18 }, gOn ? "#2ee66b" : "#1d4d2e");
+  box({ x: 2.35, y: 1.95, z: 2.42 }, { x: 0.34, y: 0.34, z: 0.18 }, rOn ? "#ff4757" : "#5c1f27");
+}
+
+function drawCar(car) {
+  const { x, z, heading, card } = car;
+  const cos = Math.cos(heading), sin = Math.sin(heading);
+  const at = (dx, dy, dz) => ({ x: x + dx * cos - dz * sin, y: dy, z: z + dx * sin + dz * cos });
+  // body (forward = -z local), cabin, wheels, color card on roof front
+  box(at(0, 0.55, 0), { x: 1.7, y: 0.62, z: 3.4 }, "#c7d2e4", heading);
+  box(at(0, 1.12, 0.25), { x: 1.45, y: 0.55, z: 1.7 }, "#22314f", heading);
+  [[-0.82,-1.15],[0.82,-1.15],[-0.82,1.15],[0.82,1.15]].forEach(w =>
+    box(at(w[0], 0.3, w[1]), { x: 0.28, y: 0.6, z: 0.6 }, "#10151f", heading));
+  box(at(0, 1.62, -0.55), { x: 1.05, y: 0.5, z: 0.1 }, CARDS[card].color, heading);
+  box(at(0, 0.62, -1.72), { x: 1.5, y: 0.3, z: 0.08 }, "#ffe9a8", heading); // headlights bar
+  label(CARDS[card].code, at(0, 2.25, 0), CARDS[card].color, 13, true);
+}
+
+function render(t) {
+  ctx.clearRect(0, 0, W, H);
+  drawList = [];
+  drawGround();
+  drawGateAndCamera(t);
+  spots.forEach(c => { if (c) drawCar(c); });
+  if (activeCar) drawCar(activeCar);
+  drawList.sort((a, b) => b.depth - a.depth).forEach(d => d.draw());
+}
+
+/* ---------- simulation logic ---------- */
+function log(msg, cls) {
+  const div = document.createElement("div");
+  if (cls) div.className = cls;
+  div.textContent = msg;
+  logEl.appendChild(div);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+function refreshUI() {
+  const free = spots.filter(s => !s).length;
+  availEl.textContent = free;
+  hudEl.innerHTML =
+    "<span class='led " + (ledState === "green" ? "green" : "") + "'></span>Green LED&nbsp;&nbsp;" +
+    "<span class='led " + (ledState === "red" ? "red" : "") + "'></span>Red LED<br>" +
+    "Gate: <b>" + (gateTarget > 0 ? "OPEN" : "CLOSED") + "</b> · Free spots: <b>" + free + "/5</b>";
+  document.querySelectorAll("[data-card]").forEach(b => b.disabled = busy);
+  const eb = document.getElementById("exitBtns");
+  eb.innerHTML = "";
+  spots.forEach((s, i) => {
+    const b = document.createElement("button");
+    b.className = "ghost exit-btn";
+    b.textContent = "Exit " + CARDS[i].code;
+    b.disabled = busy || !s;
+    b.onclick = () => exitCar(i);
+    eb.appendChild(b);
+    eb.appendChild(document.createTextNode(" "));
+  });
+}
+
+/* waypoint animation: [{x,z,heading,dur,pause}] */
+let anim = null;
+function animate(car, steps, done) {
+  anim = { car, steps, i: 0, t0: performance.now(), from: { x: car.x, z: car.z, heading: car.heading }, done };
+}
+function stepAnim(now) {
+  if (!anim) return;
+  const s = anim.steps[anim.i];
+  const k = Math.min(1, (now - anim.t0) / s.dur);
+  const e = k < .5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2; // easeInOut
+  anim.car.x = anim.from.x + (s.x - anim.from.x) * e;
+  anim.car.z = anim.from.z + (s.z - anim.from.z) * e;
+  let dh = s.heading - anim.from.heading;
+  while (dh > Math.PI) dh -= 2 * Math.PI;
+  while (dh < -Math.PI) dh += 2 * Math.PI;
+  anim.car.heading = anim.from.heading + dh * e;
+  if (k >= 1) {
+    anim.i++;
+    anim.from = { x: anim.car.x, z: anim.car.z, heading: anim.car.heading };
+    anim.t0 = now + (s.pause || 0);
+    if (anim.i >= anim.steps.length) { const d = anim.done; anim = null; if (d) d(); }
+  }
+}
+
+function sendCar(cardIdx) {
+  if (busy) return;
+  busy = true; ledState = "off"; refreshUI();
+  const card = CARDS[cardIdx];
+  const car = { x: 0, z: 11.5, heading: 0, card: cardIdx };
+  activeCar = car;
+  log("Car with " + card.name + " card approaching the entrance…");
+  animate(car, [{ x: 0, z: 5.1, heading: 0, dur: 1500 }], () => {
+    detectFlash = 1100;
+    log("ESP32-CAM: card detected -> " + card.name + " (" + card.code + ")");
+    log("GET /scan?code=" + card.code + "  ->  ESP32 controller", "req");
+    setTimeout(() => {
+      if (spots[cardIdx]) {
+        ledState = "red";
+        log("Spot " + card.code + " is OCCUPIED — gate stays closed. Buzzer beeps.", "err");
+        refreshUI();
+        // reverse back out of the entrance lane
+        animate(car, [{ x: 0, z: 13.5, heading: 0, dur: 1400 }], () => {
+          activeCar = null; busy = false; ledState = "off"; refreshUI();
+        });
+      } else {
+        ledState = "green";
+        log("Spot " + card.code + " is free — opening servo gate.", "ok");
+        gateTarget = 82; refreshUI();
+        setTimeout(() => {
+          animate(car, [
+            { x: 0, z: -2.0, heading: 0, dur: 1700 },
+            { x: SPOT_X[cardIdx], z: -2.0, heading: SPOT_X[cardIdx] >= 0 ? Math.PI / 2 : -Math.PI / 2, dur: Math.abs(SPOT_X[cardIdx]) * 260 + 500 },
+            { x: SPOT_X[cardIdx], z: SPOT_Z, heading: 0, dur: 1300 }
+          ], () => {
+            spots[cardIdx] = car; activeCar = null;
+            gateTarget = 0; ledState = "off"; busy = false;
+            log("Parked in " + card.code + ". Gate closed. Available: " +
+                spots.filter(s => !s).length + "/5", "ok");
+            refreshUI();
+          });
+        }, 750);
+      }
+    }, 1150);
+  });
+}
+
+function exitCar(i) {
+  if (busy || !spots[i]) return;
+  busy = true; ledState = "green"; refreshUI();
+  const car = spots[i]; spots[i] = null; activeCar = car;
+  log("Car leaving spot " + CARDS[i].code + " — opening gate.");
+  gateTarget = 82;
+  animate(car, [
+    { x: SPOT_X[i], z: -2.0, heading: Math.PI, dur: 1300 },
+    { x: 0, z: -2.0, heading: SPOT_X[i] >= 0 ? -Math.PI / 2 : Math.PI / 2, dur: Math.abs(SPOT_X[i]) * 260 + 500 },
+    { x: 0, z: 13.5, heading: Math.PI, dur: 2400 }
+  ], () => {
+    activeCar = null; gateTarget = 0; ledState = "off"; busy = false;
+    log("Spot " + CARDS[i].code + " is now free. Available: " +
+        spots.filter(s => !s).length + "/5", "ok");
+    refreshUI();
+  });
+}
+
+document.querySelectorAll("[data-card]").forEach(b =>
+  b.addEventListener("click", () => sendCar(parseInt(b.dataset.card, 10))));
+document.getElementById("resetBtn").addEventListener("click", () => {
+  spots = [null, null, null, null, null];
+  activeCar = null; anim = null; busy = false;
+  gateTarget = 0; gateAngle = 0; ledState = "off"; detectFlash = 0;
+  logEl.innerHTML = "";
+  log("System reset. All 5 spots free.");
+  refreshUI();
+});
+
+/* ---------- drag to rotate + click spot to exit ---------- */
+let dragging = false, moved = 0, lastX = 0, lastY = 0;
+canvas.addEventListener("pointerdown", e => {
+  dragging = true; moved = 0; lastX = e.clientX; lastY = e.clientY;
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener("pointermove", e => {
+  if (!dragging) return;
+  const dx = e.clientX - lastX, dy = e.clientY - lastY;
+  moved += Math.abs(dx) + Math.abs(dy);
+  yaw += dx * 0.008;
+  pitch = Math.max(0.25, Math.min(1.25, pitch + dy * 0.006));
+  lastX = e.clientX; lastY = e.clientY;
+});
+canvas.addEventListener("pointerup", e => {
+  dragging = false;
+  if (moved > 6 || busy) return;
+  const r = canvas.getBoundingClientRect();
+  const mx = e.clientX - r.left, my = e.clientY - r.top;
+  SPOT_X.forEach((x, i) => {
+    if (!spots[i]) return;
+    const p = project({ x, y: 0.6, z: SPOT_Z });
+    if (Math.hypot(mx - p.x, my - p.y) < scale * 2.1) exitCar(i);
+  });
+});
+
+/* ---------- main loop ---------- */
+let lastT = performance.now();
+function frame(now) {
+  const dt = Math.min(50, now - lastT); lastT = now;
+  gateAngle += (gateTarget - gateAngle) * Math.min(1, dt / 260);
+  if (Math.abs(gateTarget - gateAngle) < 0.05) gateAngle = gateTarget;
+  if (detectFlash > 0) detectFlash -= dt;
+  if (anim && now >= anim.t0) stepAnim(now);
+  render(now);
+  requestAnimationFrame(frame);
+}
+
+resize();
+refreshUI();
+log("Smart Garage controller online. AP \"SmartGarage\" · /status ready.");
+log("Pick a color card to send a car in.");
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
